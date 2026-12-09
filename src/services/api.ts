@@ -101,21 +101,25 @@ export const api = {
 
   async createProperty(propertyData: Partial<Property>): Promise<Property> {
     let created: Property | null = null;
+    let serverMessage = '';
     try {
+      // Photos are uploaded one by one, so a property with many photos can take a while.
       const res = await fetchWithTimeout('/api/properties', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(propertyData),
-      }, 30000);
+      }, 58000);
       if (res.ok) {
         created = await res.json();
+      } else {
+        serverMessage = (await res.json().catch(() => null))?.error || '';
       }
     } catch (e) {
       console.warn('Server createProperty timed out or failed:', e);
     }
 
     if (!created) {
-      throw new Error('The property could not be saved - the server did not respond. Please try again.');
+      throw new Error(serverMessage || 'The property could not be saved - the server did not respond. Please try again.');
     }
 
     markListChanged();
@@ -135,21 +139,24 @@ export const api = {
 
   async updateProperty(id: string, propertyData: Partial<Property>): Promise<Property> {
     let updated: Property | null = null;
+    let serverMessage = '';
     try {
       const res = await fetchWithTimeout(`/api/properties/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(propertyData),
-      }, 30000);
+      }, 58000);
       if (res.ok) {
         updated = await res.json();
+      } else {
+        serverMessage = (await res.json().catch(() => null))?.error || '';
       }
     } catch (e) {
       console.warn(`Server updateProperty ${id} failed:`, e);
     }
 
     if (!updated) {
-      throw new Error('The changes could not be saved - the server did not respond. Please try again.');
+      throw new Error(serverMessage || 'The changes could not be saved - the server did not respond. Please try again.');
     }
 
     markListChanged();

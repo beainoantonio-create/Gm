@@ -105,6 +105,14 @@ if (!fs.existsSync(UPLOADS_DIR)) {
 // Serve uploaded images statically
 app.use('/uploads', express.static(UPLOADS_DIR));
 
+// Uploads photos one after another: GitHub accepts only one commit at a time on a branch,
+// so sending them all at once makes some of them fail.
+async function processImagesToUrls(images: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const img of images) out.push(await processImageToUrl(img));
+  return out;
+}
+
 // Saves an uploaded image to GitHub (so it survives restarts/redeploys/host moves)
 // and returns its public URL. Falls back to local disk only if GitHub is
 // unreachable, so an upload never silently fails - though local files won't
@@ -117,6 +125,11 @@ async function processImageToUrl(img: string): Promise<string> {
   const githubUrl = await uploadImageToGithub(img);
   if (githubUrl) return githubUrl;
 
+  if (IS_VERCEL) {
+    // Files written on Vercel vanish right away, which would leave a permanently broken photo.
+    // Fail loudly instead so nothing is saved with a dead link.
+    throw new Error('A photo could not be uploaded. Nothing was saved - please try again.');
+  }
   console.warn('[Upload] GitHub upload failed, falling back to local disk (will not persist).');
   try {
     const matches = img.match(/^data:image\/([a-zA-Z+]+);base64,(.+)$/);
@@ -319,7 +332,7 @@ app.post('/api/upload', async (req, res) => {
   try {
     const { image, images } = req.body;
     if (Array.isArray(images)) {
-      const urls = await Promise.all(images.map((img) => processImageToUrl(img)));
+      const urls = await processImagesToUrls(images);
       return res.json({ urls });
     }
     if (image) {
@@ -436,7 +449,12 @@ app.get('/api/properties/:id', async (req, res) => {
 app.post('/api/properties', async (req, res) => {
   const db = readDb();
   const rawImages: string[] = Array.isArray(req.body.images) ? req.body.images : [];
-  const cleanImages = await Promise.all(rawImages.map((img) => processImageToUrl(img)));
+  let cleanImages: string[];
+  try {
+    cleanImages = await processImagesToUrls(rawImages);
+  } catch (err: any) {
+    return res.status(502).json({ error: err?.message || 'Photo upload failed' });
+  }
 
   const newProperty = {
     id: `prop-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -487,7 +505,12 @@ app.put('/api/properties/:id', async (req, res) => {
   }
 
   const rawImages: string[] = Array.isArray(req.body.images) ? req.body.images : (db.properties[index].images || []);
-  const cleanImages = await Promise.all(rawImages.map((img) => processImageToUrl(img)));
+  let cleanImages: string[];
+  try {
+    cleanImages = await processImagesToUrls(rawImages);
+  } catch (err: any) {
+    return res.status(502).json({ error: err?.message || 'Photo upload failed' });
+  }
 
   db.properties[index] = {
     ...db.properties[index],

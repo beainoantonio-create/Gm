@@ -27,47 +27,53 @@ export async function uploadImageToGithub(dataUri: string, folder = 'uploads'): 
     return null;
   }
 
-  try {
-    const ext = matches[1] === 'jpeg' ? 'jpg' : matches[1];
-    const base64Content = matches[2];
-    const fileName = `img_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
-    const filePath = `${folder}/${fileName}`;
+  const ext = matches[1] === 'jpeg' ? 'jpg' : matches[1];
+  const base64Content = matches[2];
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+  // GitHub only lets one commit land on a branch at a time, so overlapping uploads (or a brief
+  // GitHub hiccup) can be refused with 409/422/5xx. Retry a few times with a fresh file name.
+  const RETRYABLE = new Set([409, 422, 429, 500, 502, 503, 504]);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const fileName = `img_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
+      const filePath = `${folder}/${fileName}`;
 
-    // GitHub's "create file" API - commits the image as a new file on the given branch.
-    const res = await fetch(`https://api.github.com/repos/${repo}/contents/${filePath}`, {
-      method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/vnd.github+json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        message: `Add photo ${fileName}`,
-        content: base64Content,
-        branch
-      }),
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
 
-    if (!res.ok) {
+      // GitHub's "create file" API - commits the image as a new file on the given branch.
+      const res = await fetch(`https://api.github.com/repos/${repo}/contents/${filePath}`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          message: `Add photo ${fileName}`,
+          content: base64Content,
+          branch
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (res.ok) {
+        const body: any = await res.json().catch(() => null);
+        const sha: string | undefined = body?.commit?.sha;
+        // Point at the exact commit, not the branch name. jsDelivr caches branch lookups for hours,
+        // so a branch URL can answer "not found" for a brand-new photo; a commit URL works at once.
+        const ref = sha && /^[0-9a-f]{40}$/i.test(sha) ? sha : branch;
+        return `https://cdn.jsdelivr.net/gh/${repo}@${ref}/${filePath}`;
+      }
+
       const errBody = await res.text().catch(() => '');
-      console.error(`[GitHub Upload] Failed (${res.status}):`, errBody);
-      return null;
+      console.error(`[GitHub Upload] Failed (${res.status}) attempt ${attempt + 1}:`, errBody.slice(0, 300));
+      if (!RETRYABLE.has(res.status)) return null;
+    } catch (err) {
+      console.error(`[GitHub Upload] Error uploading image (attempt ${attempt + 1}):`, err);
     }
-
-    const cdnUrl = `https://cdn.jsdelivr.net/gh/${repo}@${branch}/${filePath}`;
-
-    // jsDelivr caches files aggressively. Ping its purge endpoint right away so
-    // the new photo shows up immediately instead of being stale for hours.
-    fetch(`https://purge.jsdelivr.net/gh/${repo}@${branch}/${filePath}`).catch(() => {});
-
-    return cdnUrl;
-  } catch (err) {
-    console.error('[GitHub Upload] Error uploading image:', err);
-    return null;
+    await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
   }
+  return null;
 }
