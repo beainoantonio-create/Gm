@@ -62,6 +62,14 @@ export const persistFolderToFirestore = (f: any, caller?: string): Promise<void>
 export const removeFolderFromFirestore = (id: string, caller?: string): Promise<void> =>
   useTurso ? turso().then((t) => t.removeFolder(id, caller)) : fb.removeFolderFromFirestore(id, caller);
 
+/** Photos live in Turso. Returns the new photo's id, or null when Turso isn't the active database. */
+export async function saveImageToStore(mime: string, base64: string): Promise<string | null> {
+  return useTurso ? (await turso()).saveImage(mime, base64) : null;
+}
+export async function getImageFromStore(id: string): Promise<{ mime: string; data: Buffer } | null> {
+  return useTurso ? (await turso()).getImage(id) : null;
+}
+
 /** Truthy when a cloud database is available to sync with (otherwise: local-only mode). */
 export function getFirestoreInstance(): unknown | null {
   return useTurso ? (process.env.TURSO_DATABASE_URL ? true : null) : fb.getFirestoreInstance();

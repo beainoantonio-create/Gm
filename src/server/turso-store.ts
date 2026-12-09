@@ -62,6 +62,16 @@ async function openClient(): Promise<Client> {
        PRIMARY KEY (collection, id)
      )`
   );
+  // Property photos. Stored here (instead of an outside photo host) so saving a photo can never
+  // fail because of an expired access key, and the photos live next to the rest of the data.
+  await client.execute(
+    `CREATE TABLE IF NOT EXISTS images (
+       id         TEXT PRIMARY KEY,
+       mime       TEXT NOT NULL,
+       data       TEXT NOT NULL,
+       created_at TEXT NOT NULL
+     )`
+  );
   return client;
 }
 
@@ -195,6 +205,26 @@ export const persistNotification = (notif: any, caller = 'notification_save') =>
 
 export const persistFolder = (folder: any, caller = 'folder_save') => (folder?.id ? writeRow('folders', folder.id, folder, caller) : Promise.resolve());
 export const removeFolder = (id: string, caller = 'folder_delete') => (id ? deleteRow('folders', id, caller) : Promise.resolve());
+
+// ------------------------------ photos ------------------------------
+
+/** Saves one photo (base64) and returns its id. Throws if it can't be saved. */
+export async function saveImage(mime: string, base64: string): Promise<string> {
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  const c = await getTursoClient();
+  await withRetry(() =>
+    c.execute({ sql: 'INSERT INTO images (id, mime, data, created_at) VALUES (?, ?, ?, ?)', args: [id, mime, base64, new Date().toISOString()] })
+  );
+  logOperation('WRITE', 'images', id, 1, 'photo_upload');
+  return id;
+}
+
+export async function getImage(id: string): Promise<{ mime: string; data: Buffer } | null> {
+  const c = await getTursoClient();
+  const rs = await withRetry(() => c.execute({ sql: 'SELECT mime, data FROM images WHERE id = ?', args: [id] }));
+  if (!rs.rows.length) return null;
+  return { mime: String(rs.rows[0].mime), data: Buffer.from(String(rs.rows[0].data), 'base64') };
+}
 
 // ------------------------- migration helpers -------------------------
 

@@ -23,7 +23,9 @@ import {
   getFirestoreInstance,
   STORE_PROVIDER,
   STORE_IS_AUTHORITATIVE,
-  flushPendingWrites
+  flushPendingWrites,
+  saveImageToStore,
+  getImageFromStore
 } from './src/server/store.js';
 import crypto from 'crypto';
 import { uploadImageToGithub } from './src/server/image-upload.js';
@@ -45,6 +47,8 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 // container receives, then every later request on that same warm container
 // reuses the already-synced data.
 app.use(async (req, res, next) => {
+  // Photo requests only need the photo itself - skip the data sync so they stay fast.
+  if (req.path.startsWith('/api/img/')) return next();
   try {
     if (IS_VERCEL && !isCloudSynced) {
       await syncWithFirestore(true);
@@ -121,6 +125,19 @@ async function processImagesToUrls(images: string[]): Promise<string[]> {
 async function processImageToUrl(img: string): Promise<string> {
   if (!img || typeof img !== 'string') return '';
   if (!img.startsWith('data:image/')) return img;
+
+  // With Turso, photos are kept in the database itself - no outside service or access key to expire.
+  if (STORE_PROVIDER === 'turso') {
+    const m = img.match(/^data:(image\/[a-zA-Z+.-]+);base64,(.+)$/);
+    if (m) {
+      try {
+        const id = await saveImageToStore(m[1], m[2]);
+        if (id) return `/api/img/${id}`;
+      } catch (err) {
+        console.error('[Upload] Saving photo to the database failed, trying GitHub instead:', err);
+      }
+    }
+  }
 
   const githubUrl = await uploadImageToGithub(img);
   if (githubUrl) return githubUrl;
@@ -325,6 +342,23 @@ async function doSync(forced = false) {
 // 1. Health & Sync Status
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', provider: STORE_PROVIDER, isCloudSynced, timestamp: new Date().toISOString() });
+});
+
+// Serves a photo stored in the database. A photo never changes once saved, so browsers and
+// Vercel's edge network may keep it for a year.
+app.get('/api/img/:id', async (req, res) => {
+  const id = String(req.params.id || '');
+  if (!/^[a-z0-9]{8,40}$/i.test(id)) return res.status(404).end();
+  try {
+    const img = await getImageFromStore(id);
+    if (!img) return res.status(404).end();
+    res.set('Content-Type', img.mime);
+    res.set('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
+    res.send(img.data);
+  } catch (err) {
+    console.error('[Image] Could not read photo', id, err);
+    res.status(502).end();
+  }
 });
 
 // Image Upload API (saves images as clean static URLs to keep Firestore & db.json lightweight)
